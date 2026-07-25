@@ -1079,6 +1079,35 @@ export default function LiveAvatarStream({ user, onLogout, onBalanceUpdated }: L
     };
   }, [clearReconnectTimer, disconnectRealtime, stopLocalStream, stopSessionRecording]);
 
+  // ── Tab close safety beacon (3.9 — restored standalone) ───────────────────
+  // Fires `navigator.sendBeacon("/api/stream/end")` only on an actual tab close
+  // or navigate-away (`pagehide`), never on a simple tab-switch/backgrounding.
+  //
+  // This is intentionally separate from the (removed) 30-second background-tab
+  // throttle: that removal was correct (it killed PiP over a WhatsApp call),
+  // but the pagehide beacon lived in the same useEffect and was deleted with it
+  // as collateral damage. Restored here as its own single-purpose effect so a
+  // future "remove X" request can't take it down again as a side effect.
+  //
+  // Server-side safety is unchanged regardless: the sweep-stale-stream-sessions
+  // job still catches an ungraceful close within ~90s–1min. The beacon just
+  // makes settlement immediate and more accurate (settled at the true close
+  // moment instead of the last keepalive) for the common close-the-tab case.
+  useEffect(() => {
+    const handlePageHide = () => {
+      const sessionId = activeSessionIdRef.current;
+      if (sessionId) {
+        const blob = new Blob([JSON.stringify({ sessionId })], { type: "application/json" });
+        navigator.sendBeacon("/api/stream/end", blob);
+        disconnectRealtime();
+        stopLocalStream();
+      }
+    };
+
+    window.addEventListener("pagehide", handlePageHide);
+    return () => window.removeEventListener("pagehide", handlePageHide);
+  }, [disconnectRealtime, stopLocalStream]);
+
   // ── Prompt updates pushed to the active session ───────────────────────
   const handlePromptChange = useCallback(async (prompt: string) => {
     setCurrentPrompt(prompt);

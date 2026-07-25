@@ -93,7 +93,7 @@ export async function POST(request: Request) {
           p_actual_cost: 0,
           p_outcome: "failure"
         });
-        
+
         return NextResponse.json({ error: "Session credit hold expired or released." }, { status: 410 });
       }
 
@@ -147,7 +147,7 @@ async function sweepStaleSessions() {
 
   const { data: staleSessions, error } = await supabaseAdmin
     .from("stream_sessions")
-      .select("id, user_id, started_at, connected_at, last_keepalive_at, last_known_generation_seconds")
+    .select("id, user_id, started_at, connected_at, last_keepalive_at, last_known_generation_seconds")
     .eq("status", "active")
     .lt("last_keepalive_at", cutoff)
     .limit(SWEEP_BATCH_LIMIT);
@@ -203,10 +203,11 @@ async function sweepStaleSessions() {
         .eq("reference_id", session.id)
         .maybeSingle();
 
-      // 3.3: prefer Decart's authoritative cumulative seconds (persisted via
-      // keepalive) over the wall-clock estimate. The clamp stays as the final
-      // safety net regardless of which estimate is used.
-      const bestEstimate = neverConnected ? 0 : (session.last_known_generation_seconds ?? wallClockSeconds);
+      // 3.8 (DECIDED): wall-clock-since-connected_at is the primary billing
+      // number. last_known_generation_seconds stays persisted/logged as a
+      // diagnostic cross-check — it consistently under-reported Decart's real
+      // bill in every test case examined.
+      const bestEstimate = neverConnected ? 0 : wallClockSeconds;
       const amountReserved = reservation?.amount_reserved ?? bestEstimate;
       const actualCost = Math.min(bestEstimate, amountReserved);
       const outcome = neverConnected ? "failure" : "expired";
@@ -285,13 +286,16 @@ async function sweepExpiredReservations() {
       }
 
       // Never-connected guard: if connected_at is null, cost = 0.
+      // 3.8 (DECIDED): wall-clock-since-connected_at is the primary billing
+      // number. last_known_generation_seconds stays persisted/logged as a
+      // diagnostic cross-check only.
       const neverConnected = !session.connected_at;
       const startTime = session.connected_at ? new Date(session.connected_at) : new Date(session.started_at);
       const lastKeepalive = session.last_keepalive_at ? new Date(session.last_keepalive_at) : new Date();
       const wallClockSeconds = neverConnected ? 0 : Math.max(0, Math.floor(
         (lastKeepalive.getTime() - startTime.getTime()) / 1000
       ));
-      const bestEstimate = neverConnected ? 0 : (session.last_known_generation_seconds ?? wallClockSeconds);
+      const bestEstimate = neverConnected ? 0 : wallClockSeconds;
       const actualCost = Math.min(bestEstimate, reservation.amount_reserved);
       const outcome = neverConnected ? "failure" : "success";
 

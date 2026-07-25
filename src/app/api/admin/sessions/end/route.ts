@@ -84,7 +84,11 @@ export async function POST(request: Request) {
     // Force mode is a full refund: outcome "failure" makes settle_reservation
     // ignore p_actual_cost and refund amount_reserved in full.
     // Graceful mode bills for actual usage, clamped to the reservation.
-    const outcome = mode === "force" ? "failure" : "success";
+    // Force mode is a full refund (outcome "failure"). Graceful mode bills for
+    // actual usage — or, if the session never connected, refunds in full
+    // ("failure"), matching the neverConnected contract enforced at the other
+    // 5 settlement sites.
+    let outcome: "success" | "failure" | "expired" = mode === "force" ? "failure" : "success";
     let actualCost = 0;
 
     if (mode === "graceful") {
@@ -110,17 +114,25 @@ export async function POST(request: Request) {
           .maybeSingle();
 
         const now = new Date();
+        // Never-connected guard (matches the other 5 settlement sites): if
+        // connected_at is null the WebRTC session never established, cost is 0.
+        // Without this, an admin clicking End on a session whose connection
+        // attempt never completed would be billed for now - started_at (often
+        // minutes), the exact over-charge the neverConnected guard prevents.
+        const neverConnected = !typedSession.connected_at;
         const startTime = typedSession.connected_at
           ? new Date(typedSession.connected_at)
           : new Date(typedSession.started_at);
-        const wallClockSeconds = Math.max(0, Math.floor((now.getTime() - startTime.getTime()) / 1000));
-        // 3.3: prefer Decart's authoritative cumulative seconds (persisted via
-        // keepalive) over the wall-clock estimate when available. The clamp
-        // stays as the final safety net regardless.
-        const elapsedSeconds = typedSession.last_known_generation_seconds ?? wallClockSeconds;
+        const wallClockSeconds = neverConnected ? 0 : Math.max(0, Math.floor((now.getTime() - startTime.getTime()) / 1000));
+        // 3.8 (DECIDED): wall-clock-since-connected_at is the primary billing
+        // number. last_known_generation_seconds stays persisted/logged as a
+        // diagnostic cross-check only — it consistently under-reported Decart's
+        // real bill in every test case examined.
+        const elapsedSeconds = neverConnected ? 0 : wallClockSeconds;
 
         const amountReserved = (reservation as ReservationRow | null)?.amount_reserved ?? elapsedSeconds;
         actualCost = Math.min(elapsedSeconds, amountReserved);
+        if (neverConnected) outcome = "failure";
       }
     }
 
@@ -153,7 +165,7 @@ export async function POST(request: Request) {
 
     console.log(
       `[admin-sessions-end] Admin ${adminUser.id} ended session ${sessionId} ` +
-      `(mode: ${mode}, billed: ${actualCost}s).`
+      `(mode: ${mode}, billed: ${actualCost}s, outcome: ${outcome}, gen: ${typedSession.last_known_generation_seconds ?? "n/a"}s).`
     );
 
     return NextResponse.json({

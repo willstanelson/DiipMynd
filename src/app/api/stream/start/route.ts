@@ -64,11 +64,14 @@ export async function POST(request: Request) {
             .eq("reference_id", oldSess.id)
             .maybeSingle();
 
-          const startTime = oldSess.connected_at ? new Date(oldSess.connected_at) : new Date(oldSess.started_at);
-          const wallClockSeconds = Math.max(0, Math.floor((Date.now() - startTime.getTime()) / 1000));
-          // 3.3: prefer Decart's authoritative cumulative seconds (persisted via
-          // keepalive) over the wall-clock estimate when available.
-          const elapsedSeconds = oldSess.last_known_generation_seconds ?? wallClockSeconds;
+          // 3.8 (DECIDED): wall-clock-since-connected_at is the primary billing
+          // number — last_known_generation_seconds stays persisted for
+          // diagnostics/cross-check only, no longer drives the charge. This
+          // closes the last unguarded settlement site so the neverConnected guard
+          // matches the other 5 paths.
+          const neverConnected = !oldSess.connected_at;
+          const wallClockSeconds = neverConnected ? 0 : Math.max(0, Math.floor((Date.now() - new Date(oldSess.connected_at ?? oldSess.started_at).getTime()) / 1000));
+          const elapsedSeconds = neverConnected ? 0 : wallClockSeconds;
 
           const amountReserved = reservation?.amount_reserved ?? elapsedSeconds;
           const actualCost = Math.min(elapsedSeconds, amountReserved);

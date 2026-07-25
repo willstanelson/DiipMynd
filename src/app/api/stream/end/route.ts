@@ -91,10 +91,12 @@ export async function POST(request: Request) {
 
     const startTime = session.connected_at ? new Date(session.connected_at) : new Date(session.started_at);
     const wallClockSeconds = neverConnected ? 0 : Math.max(0, Math.floor((now.getTime() - startTime.getTime()) / 1000));
-    // 3.3: prefer Decart's authoritative cumulative seconds over the wall-clock
-    // estimate when available. The clamp (below) stays as the final safety net
-    // regardless of which estimate is used.
-    const elapsedSeconds = neverConnected ? 0 : (session.last_known_generation_seconds ?? wallClockSeconds);
+    // 3.8 (DECIDED): wall-clock-since-connected_at is the primary billing
+    // number. last_known_generation_seconds stays persisted/returned in logs as
+    // a diagnostic cross-check — just no longer the number that determines the
+    // charge. (It consistently under-reported Decart's real bill in every test
+    // case examined; see the spec's verified 18.874s-vs-19s data point.)
+    const elapsedSeconds = neverConnected ? 0 : wallClockSeconds;
 
     // 3. Settle session and reservation atomically via RPC
     if (currentUser.isAdmin) {
@@ -138,7 +140,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Failed to settle reservation hold." }, { status: 500 });
       }
 
-      console.log(`[stream-end] Atomic settled session ${sessionId}. Elapsed: ${elapsedSeconds}s, billed: ${actualCost}s, neverConnected: ${neverConnected}. Result:`, settleResult);
+      console.log(`[stream-end] Atomic settled session ${sessionId}. Elapsed: ${elapsedSeconds}s, billed: ${actualCost}s, neverConnected: ${neverConnected}, gen: ${session.last_known_generation_seconds ?? "n/a"}s. Result:`, settleResult);
     }
 
     return NextResponse.json({ success: true, message: "Session ended successfully." });
